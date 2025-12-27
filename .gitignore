@@ -11,7 +11,11 @@ count.txt
 .output
 .vinxi
 todos.json
+.claude
+.cursor
 
 .dev.vars*
 !.dev.vars.example
 !.env.example
+
+AGENTS.md
