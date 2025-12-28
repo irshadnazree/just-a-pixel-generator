@@ -6,16 +6,18 @@ dist-ssr
 count.txt
 .env
 .nitro
-.tanstack
-.wrangler
 .output
-.vinxi
-todos.json
+
 .claude
 .cursor
+.tanstack
+.wrangler
 
 .dev.vars*
 !.dev.vars.example
 !.env.example
 
+docs/
+todos.json
 AGENTS.md
+
