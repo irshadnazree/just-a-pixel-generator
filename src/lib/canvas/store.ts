@@ -1,6 +1,17 @@
 import { create } from "zustand";
 import { blocksToPixels, resizeKeepCenter, snapPxToGrid } from "./geometry";
 
+// Zoom bounds
+export const MIN_ZOOM = 0.1;
+export const MAX_ZOOM = 8;
+
+// Camera type
+export type Camera = {
+  zoom: number;
+  panX: number;
+  panY: number;
+};
+
 // Shape type
 export type RectShape = {
   id: string;
@@ -14,18 +25,28 @@ export type RectShape = {
 // Mode
 export type Mode = "idle" | "placingRect";
 
-// Drag interaction
+// Drag interaction (shape drag) - now stores world coords
 export type DragInteraction = {
   type: "dragging";
   id: string;
   pointerId: number;
-  startMx: number;
-  startMy: number;
+  startWx: number;
+  startWy: number;
   startGridX: number;
   startGridY: number;
 };
 
-export type Interaction = DragInteraction | null;
+// Pan interaction (canvas pan)
+export type PanInteraction = {
+  type: "panning";
+  pointerId: number;
+  startMx: number;
+  startMy: number;
+  startPanX: number;
+  startPanY: number;
+};
+
+export type Interaction = DragInteraction | PanInteraction | null;
 
 // App state
 export type CanvasState = {
@@ -33,33 +54,52 @@ export type CanvasState = {
   shapes: RectShape[];
   selectedId: string | null;
   interaction: Interaction;
+  camera: Camera;
+  spaceDown: boolean;
 };
 
 // Actions
 export type CanvasActions = {
+  // Mode
   enterPlaceRect: () => void;
   cancelPlaceRect: () => void;
-  placeRect: (xCenterPx: number, yCenterPx: number) => void;
+  // Shape
+  placeRect: (worldX: number, worldY: number) => void;
   selectShape: (id: string | null) => void;
+  // Shape drag
   startDrag: (
     id: string,
     pointerId: number,
-    startMx: number,
-    startMy: number
+    startWx: number,
+    startWy: number
   ) => void;
   updateDrag: (dxGrid: number, dyGrid: number) => void;
   endDrag: () => void;
+  // Shape resize
   updateRectBlocks: (
     id: string,
     widthBlocks?: number,
     heightBlocks?: number
   ) => void;
   deleteSelected: () => void;
+  // Camera pan
+  setSpaceDown: (isDown: boolean) => void;
+  startPan: (pointerId: number, mx: number, my: number) => void;
+  updatePan: (mx: number, my: number) => void;
+  endPan: () => void;
+  panBy: (dx: number, dy: number) => void;
+  // Camera zoom
+  zoomAt: (mx: number, my: number, factor: number) => void;
 };
 
 // Generate unique ID
 function generateId(): string {
   return `shape-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+// Clamp helper
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), max);
 }
 
 // Store
@@ -70,8 +110,10 @@ export const useCanvasStore = create<CanvasState & CanvasActions>(
     shapes: [],
     selectedId: null,
     interaction: null,
+    camera: { zoom: 1, panX: 0, panY: 0 },
+    spaceDown: false,
 
-    // Actions
+    // Mode actions
     enterPlaceRect: () => {
       set({ mode: "placingRect" });
     },
@@ -80,15 +122,16 @@ export const useCanvasStore = create<CanvasState & CanvasActions>(
       set({ mode: "idle" });
     },
 
-    placeRect: (xCenterPx, yCenterPx) => {
+    // Shape actions
+    placeRect: (worldX, worldY) => {
       const widthBlocks = 10;
       const heightBlocks = 10;
       const widthPx = blocksToPixels(widthBlocks);
       const heightPx = blocksToPixels(heightBlocks);
 
-      // Center anchored placement
-      const xRaw = xCenterPx - widthPx / 2;
-      const yRaw = yCenterPx - heightPx / 2;
+      // Center anchored placement (world coords)
+      const xRaw = worldX - widthPx / 2;
+      const yRaw = worldY - heightPx / 2;
 
       // Snap to grid
       const gridX = snapPxToGrid(xRaw);
@@ -114,7 +157,8 @@ export const useCanvasStore = create<CanvasState & CanvasActions>(
       set({ selectedId: id });
     },
 
-    startDrag: (id, pointerId, startMx, startMy) => {
+    // Shape drag actions (now uses world coords)
+    startDrag: (id, pointerId, startWx, startWy) => {
       const shape = get().shapes.find((s) => s.id === id);
       if (!shape) {
         return;
@@ -125,8 +169,8 @@ export const useCanvasStore = create<CanvasState & CanvasActions>(
           type: "dragging",
           id,
           pointerId,
-          startMx,
-          startMy,
+          startWx,
+          startWy,
           startGridX: shape.gridX,
           startGridY: shape.gridY,
         },
@@ -202,6 +246,82 @@ export const useCanvasStore = create<CanvasState & CanvasActions>(
         shapes: state.shapes.filter((s) => s.id !== selectedId),
         selectedId: null,
       }));
+    },
+
+    // Camera pan actions
+    setSpaceDown: (isDown) => {
+      set({ spaceDown: isDown });
+    },
+
+    startPan: (pointerId, mx, my) => {
+      const { camera } = get();
+      set({
+        interaction: {
+          type: "panning",
+          pointerId,
+          startMx: mx,
+          startMy: my,
+          startPanX: camera.panX,
+          startPanY: camera.panY,
+        },
+      });
+    },
+
+    updatePan: (mx, my) => {
+      const interaction = get().interaction;
+      if (interaction?.type !== "panning") {
+        return;
+      }
+
+      const dx = mx - interaction.startMx;
+      const dy = my - interaction.startMy;
+
+      set({
+        camera: {
+          ...get().camera,
+          panX: interaction.startPanX + dx,
+          panY: interaction.startPanY + dy,
+        },
+      });
+    },
+
+    endPan: () => {
+      set({ interaction: null });
+    },
+
+    panBy: (dx, dy) => {
+      set((state) => ({
+        camera: {
+          ...state.camera,
+          panX: state.camera.panX - dx,
+          panY: state.camera.panY - dy,
+        },
+      }));
+    },
+
+    // Camera zoom action (anchor at cursor)
+    zoomAt: (mx, my, factor) => {
+      const { camera } = get();
+      const { zoom, panX, panY } = camera;
+
+      // World point under cursor before zoom
+      const wx = (mx - panX) / zoom;
+      const wy = (my - panY) / zoom;
+
+      // Compute new zoom
+      const nextZoom = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM);
+
+      // Recompute pan so world point stays under cursor
+      const nextPanX = mx - wx * nextZoom;
+      const nextPanY = my - wy * nextZoom;
+
+      set({
+        camera: {
+          zoom: nextZoom,
+          panX: nextPanX,
+          panY: nextPanY,
+        },
+      });
     },
   })
 );

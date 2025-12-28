@@ -8,9 +8,14 @@ import {
   hitTestBBox,
   isEdgeHit,
   PITCH_PX,
+  screenToWorld,
   shapeToBBoxPx,
 } from "@/lib/canvas/geometry";
-import { type RectShape, useCanvasStore } from "@/lib/canvas/store";
+import {
+  type Interaction,
+  type RectShape,
+  useCanvasStore,
+} from "@/lib/canvas/store";
 
 // Check if a block is on the perimeter of the shape
 function isPerimeterBlock(
@@ -27,7 +32,7 @@ function isPerimeterBlock(
   );
 }
 
-// Render a single shape (filled blocks on perimeter only)
+// Render a single shape (filled blocks on perimeter only) - in world coords
 function renderShape(
   ctx: CanvasRenderingContext2D,
   shape: RectShape,
@@ -60,19 +65,104 @@ function renderShape(
   }
 }
 
-// Render all shapes
-function renderScene(
+// Render all shapes (in world coords - camera transform applied before calling)
+function renderSceneWorld(
   ctx: CanvasRenderingContext2D,
   shapes: RectShape[],
-  selectedId: string | null,
-  width: number,
-  height: number
+  selectedId: string | null
 ) {
-  ctx.clearRect(0, 0, width, height);
-
   for (const shape of shapes) {
     renderShape(ctx, shape, shape.id === selectedId);
   }
+}
+
+// Compute cursor for pan/space modes
+function computePanCursor(
+  spaceDown: boolean,
+  interaction: Interaction
+): string | null {
+  if (spaceDown) {
+    return interaction?.type === "panning" ? "grabbing" : "grab";
+  }
+  if (interaction?.type === "panning") {
+    return "grabbing";
+  }
+  return null;
+}
+
+// Compute cursor for shape interactions
+function computeShapeCursor(
+  mode: string,
+  interaction: Interaction,
+  hit: { shape: RectShape; bbox: BBox } | null,
+  selectedId: string | null,
+  wx: number,
+  wy: number
+): string {
+  if (mode === "placingRect") {
+    return "crosshair";
+  }
+  if (interaction?.type === "dragging") {
+    return "move";
+  }
+  if (!hit) {
+    return "default";
+  }
+
+  const edgeHit = isEdgeHit(wx, wy, hit.bbox, EDGE_BAND_PX);
+  if (hit.shape.id === selectedId || edgeHit) {
+    return "move";
+  }
+  return "pointer";
+}
+
+// Handle pointerdown for panning (Space or middle mouse)
+function handlePanPointerDown(
+  canvas: HTMLCanvasElement,
+  e: React.PointerEvent<HTMLCanvasElement>,
+  mx: number,
+  my: number,
+  spaceDown: boolean,
+  startPan: (pointerId: number, mx: number, my: number) => void
+): boolean {
+  if (spaceDown || e.button === 1) {
+    canvas.setPointerCapture(e.pointerId);
+    startPan(e.pointerId, mx, my);
+    return true;
+  }
+  return false;
+}
+
+// Handle pointerdown for shape selection/drag
+function handleShapePointerDown(
+  canvas: HTMLCanvasElement,
+  e: React.PointerEvent<HTMLCanvasElement>,
+  wx: number,
+  wy: number,
+  hit: { shape: RectShape; bbox: BBox } | null,
+  selectedId: string | null,
+  selectShape: (id: string | null) => void,
+  startDrag: (id: string, pointerId: number, wx: number, wy: number) => void
+) {
+  if (!hit) {
+    selectShape(null);
+    return;
+  }
+
+  const edgeHit = isEdgeHit(wx, wy, hit.bbox, EDGE_BAND_PX);
+  const isSelected = hit.shape.id === selectedId;
+
+  if (!isSelected) {
+    selectShape(hit.shape.id);
+    if (edgeHit) {
+      canvas.setPointerCapture(e.pointerId);
+      startDrag(hit.shape.id, e.pointerId, wx, wy);
+    }
+    return;
+  }
+
+  canvas.setPointerCapture(e.pointerId);
+  startDrag(hit.shape.id, e.pointerId, wx, wy);
 }
 
 export function CanvasStage() {
@@ -80,11 +170,16 @@ export function CanvasStage() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
 
+  // Track last mouse position for immediate cursor updates
+  const lastMousePos = useRef({ mx: 0, my: 0 });
+
   // Store state
   const mode = useCanvasStore((s) => s.mode);
   const shapes = useCanvasStore((s) => s.shapes);
   const selectedId = useCanvasStore((s) => s.selectedId);
   const interaction = useCanvasStore((s) => s.interaction);
+  const camera = useCanvasStore((s) => s.camera);
+  const spaceDown = useCanvasStore((s) => s.spaceDown);
 
   // Store actions
   const placeRect = useCanvasStore((s) => s.placeRect);
@@ -92,8 +187,13 @@ export function CanvasStage() {
   const startDrag = useCanvasStore((s) => s.startDrag);
   const updateDrag = useCanvasStore((s) => s.updateDrag);
   const endDrag = useCanvasStore((s) => s.endDrag);
+  const startPan = useCanvasStore((s) => s.startPan);
+  const updatePan = useCanvasStore((s) => s.updatePan);
+  const endPan = useCanvasStore((s) => s.endPan);
+  const panBy = useCanvasStore((s) => s.panBy);
+  const zoomAt = useCanvasStore((s) => s.zoomAt);
 
-  // Responsive canvas sizing with DPR
+  // Responsive canvas sizing
   useEffect(() => {
     const container = containerRef.current;
     if (!container) {
@@ -105,25 +205,8 @@ export function CanvasStage() {
       if (!entry) {
         return;
       }
-
       const { width, height } = entry.contentRect;
       setCanvasSize({ width, height });
-
-      const canvas = canvasRef.current;
-      if (!canvas) {
-        return;
-      }
-
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
-
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      }
     });
 
     resizeObserver.observe(container);
@@ -132,7 +215,7 @@ export function CanvasStage() {
     };
   }, []);
 
-  // Render loop
+  // Render loop with camera transform
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) {
@@ -144,12 +227,34 @@ export function CanvasStage() {
       return;
     }
 
-    renderScene(ctx, shapes, selectedId, canvasSize.width, canvasSize.height);
-  }, [shapes, selectedId, canvasSize]);
+    const dpr = window.devicePixelRatio || 1;
+    const { width, height } = canvasSize;
 
-  // Find topmost hit shape
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+
+    // Clear in screen space
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    // Apply camera transform
+    ctx.setTransform(
+      dpr * camera.zoom,
+      0,
+      0,
+      dpr * camera.zoom,
+      dpr * camera.panX,
+      dpr * camera.panY
+    );
+
+    renderSceneWorld(ctx, shapes, selectedId);
+  }, [shapes, selectedId, canvasSize, camera]);
+
+  // Find topmost hit shape (using world coords)
   const findTopmostHit = useCallback(
-    (mx: number, my: number): { shape: RectShape; bbox: BBox } | null => {
+    (wx: number, wy: number): { shape: RectShape; bbox: BBox } | null => {
       for (let i = shapes.length - 1; i >= 0; i--) {
         const shape = shapes[i];
         const bbox = shapeToBBoxPx(
@@ -158,7 +263,7 @@ export function CanvasStage() {
           shape.widthBlocks,
           shape.heightBlocks
         );
-        if (hitTestBBox(mx, my, bbox)) {
+        if (hitTestBBox(wx, wy, bbox)) {
           return { shape, bbox };
         }
       }
@@ -169,30 +274,16 @@ export function CanvasStage() {
 
   // Compute cursor
   const computeCursor = useCallback(
-    (mx: number, my: number): string => {
-      if (mode === "placingRect") {
-        return "crosshair";
-      }
-      if (interaction?.type === "dragging") {
-        return "move";
+    (wx: number, wy: number): string => {
+      const panCursor = computePanCursor(spaceDown, interaction);
+      if (panCursor) {
+        return panCursor;
       }
 
-      const hit = findTopmostHit(mx, my);
-      if (!hit) {
-        return "default";
-      }
-
-      const edgeHit = isEdgeHit(mx, my, hit.bbox, EDGE_BAND_PX);
-
-      if (hit.shape.id === selectedId) {
-        return "move";
-      }
-      if (edgeHit) {
-        return "move";
-      }
-      return "pointer";
+      const hit = findTopmostHit(wx, wy);
+      return computeShapeCursor(mode, interaction, hit, selectedId, wx, wy);
     },
-    [mode, interaction, selectedId, findTopmostHit]
+    [mode, interaction, selectedId, spaceDown, findTopmostHit]
   );
 
   // Pointer down
@@ -204,39 +295,43 @@ export function CanvasStage() {
       }
 
       const { mx, my } = getMousePx(canvas, e);
+      const { wx, wy } = screenToWorld(mx, my, camera);
 
-      // Placing mode: always place
+      // Handle pan (Space or middle mouse)
+      if (handlePanPointerDown(canvas, e, mx, my, spaceDown, startPan)) {
+        return;
+      }
+
+      // Placing mode
       if (mode === "placingRect") {
-        placeRect(mx, my);
+        placeRect(wx, wy);
         return;
       }
 
-      // Idle mode: selection / drag
-      const hit = findTopmostHit(mx, my);
-      if (!hit) {
-        selectShape(null);
-        return;
-      }
-
-      const edgeHit = isEdgeHit(mx, my, hit.bbox, EDGE_BAND_PX);
-      const isSelected = hit.shape.id === selectedId;
-
-      if (!isSelected) {
-        selectShape(hit.shape.id);
-
-        // Edge activation: start drag immediately
-        if (edgeHit) {
-          canvas.setPointerCapture(e.pointerId);
-          startDrag(hit.shape.id, e.pointerId, mx, my);
-        }
-        return;
-      }
-
-      // Selected shape: drag can start anywhere
-      canvas.setPointerCapture(e.pointerId);
-      startDrag(hit.shape.id, e.pointerId, mx, my);
+      // Selection / drag
+      const hit = findTopmostHit(wx, wy);
+      handleShapePointerDown(
+        canvas,
+        e,
+        wx,
+        wy,
+        hit,
+        selectedId,
+        selectShape,
+        startDrag
+      );
     },
-    [mode, selectedId, placeRect, selectShape, startDrag, findTopmostHit]
+    [
+      mode,
+      selectedId,
+      camera,
+      spaceDown,
+      placeRect,
+      selectShape,
+      startDrag,
+      startPan,
+      findTopmostHit,
+    ]
   );
 
   // Pointer move
@@ -248,30 +343,58 @@ export function CanvasStage() {
       }
 
       const { mx, my } = getMousePx(canvas, e);
+      const { wx, wy } = screenToWorld(mx, my, camera);
+
+      // Track last mouse position for immediate cursor updates on space key
+      lastMousePos.current = { mx, my };
 
       // Update cursor
-      const nextCursor = computeCursor(mx, my);
+      const nextCursor = computeCursor(wx, wy);
       if (canvas.style.cursor !== nextCursor) {
         canvas.style.cursor = nextCursor;
       }
 
-      // Update drag
-      if (interaction?.type === "dragging") {
-        if (e.pointerId !== interaction.pointerId) {
-          return;
+      // Panning
+      if (interaction?.type === "panning") {
+        if (e.pointerId === interaction.pointerId) {
+          updatePan(mx, my);
         }
+        return;
+      }
 
-        const dxPx = mx - interaction.startMx;
-        const dyPx = my - interaction.startMy;
-
-        const dxGrid = Math.round(dxPx / PITCH_PX);
-        const dyGrid = Math.round(dyPx / PITCH_PX);
-
+      // Shape drag
+      if (
+        interaction?.type === "dragging" &&
+        e.pointerId === interaction.pointerId
+      ) {
+        const dxGrid = Math.round((wx - interaction.startWx) / PITCH_PX);
+        const dyGrid = Math.round((wy - interaction.startWy) / PITCH_PX);
         updateDrag(dxGrid, dyGrid);
       }
     },
-    [interaction, computeCursor, updateDrag]
+    [interaction, camera, computeCursor, updateDrag, updatePan]
   );
+
+  // Immediate cursor update when spaceDown changes
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      return;
+    }
+
+    // Use spaceDown to determine cursor directly for immediate feedback
+    if (spaceDown) {
+      canvas.style.cursor =
+        interaction?.type === "panning" ? "grabbing" : "grab";
+      return;
+    }
+
+    // Otherwise compute cursor from last known position
+    const { mx, my } = lastMousePos.current;
+    const { wx, wy } = screenToWorld(mx, my, camera);
+    const nextCursor = computeCursor(wx, wy);
+    canvas.style.cursor = nextCursor;
+  }, [spaceDown, interaction, camera, computeCursor]);
 
   // Pointer up
   const handlePointerUp = useCallback(
@@ -281,22 +404,32 @@ export function CanvasStage() {
         return;
       }
 
-      if (interaction?.type !== "dragging") {
-        return;
-      }
-      if (e.pointerId !== interaction.pointerId) {
+      const releaseCapture = () => {
+        try {
+          canvas.releasePointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      };
+
+      if (
+        interaction?.type === "panning" &&
+        e.pointerId === interaction.pointerId
+      ) {
+        endPan();
+        releaseCapture();
         return;
       }
 
-      endDrag();
-
-      try {
-        canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
+      if (
+        interaction?.type === "dragging" &&
+        e.pointerId === interaction.pointerId
+      ) {
+        endDrag();
+        releaseCapture();
       }
     },
-    [interaction, endDrag]
+    [interaction, endDrag, endPan]
   );
 
   // Pointer leave
@@ -306,11 +439,49 @@ export function CanvasStage() {
       return;
     }
 
-    if (interaction?.type === "dragging") {
+    if (interaction?.type === "dragging" || interaction?.type === "panning") {
       return;
     }
     canvas.style.cursor = "default";
   }, [interaction]);
+
+  // Wheel handler for pan + pinch zoom
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+
+    const handleWheel = (e: WheelEvent) => {
+      if (interaction !== null) {
+        return;
+      }
+
+      e.preventDefault();
+
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        return;
+      }
+
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+
+      if (e.ctrlKey || e.metaKey) {
+        const factor = Math.exp(-e.deltaY * 0.01);
+        zoomAt(mx, my, factor);
+        return;
+      }
+
+      panBy(e.deltaX, e.deltaY);
+    };
+
+    container.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      container.removeEventListener("wheel", handleWheel);
+    };
+  }, [interaction, panBy, zoomAt]);
 
   return (
     <div

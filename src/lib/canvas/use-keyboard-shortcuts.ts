@@ -17,13 +17,17 @@ function handleEscapeKey(
   mode: string,
   interactionType: string | undefined,
   cancelPlaceRect: () => void,
-  endDrag: () => void
+  endDrag: () => void,
+  endPan: () => void
 ) {
   if (mode === "placingRect") {
     cancelPlaceRect();
   }
   if (interactionType === "dragging") {
     endDrag();
+  }
+  if (interactionType === "panning") {
+    endPan();
   }
 }
 
@@ -44,7 +48,9 @@ export function useKeyboardShortcuts() {
   const selectedId = useCanvasStore((s) => s.selectedId);
   const cancelPlaceRect = useCanvasStore((s) => s.cancelPlaceRect);
   const endDrag = useCanvasStore((s) => s.endDrag);
+  const endPan = useCanvasStore((s) => s.endPan);
   const deleteSelected = useCanvasStore((s) => s.deleteSelected);
+  const setSpaceDown = useCanvasStore((s) => s.setSpaceDown);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -52,8 +58,21 @@ export function useKeyboardShortcuts() {
         return;
       }
 
+      // Space key for pan tool
+      if (e.code === "Space") {
+        e.preventDefault();
+        setSpaceDown(true);
+        return;
+      }
+
       if (e.key === "Escape") {
-        handleEscapeKey(mode, interaction?.type, cancelPlaceRect, endDrag);
+        handleEscapeKey(
+          mode,
+          interaction?.type,
+          cancelPlaceRect,
+          endDrag,
+          endPan
+        );
         return;
       }
 
@@ -62,9 +81,31 @@ export function useKeyboardShortcuts() {
       }
     };
 
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) {
+        return;
+      }
+
+      // Release space key
+      if (e.code === "Space") {
+        setSpaceDown(false);
+      }
+    };
+
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
     };
-  }, [mode, interaction, selectedId, cancelPlaceRect, endDrag, deleteSelected]);
+  }, [
+    mode,
+    interaction,
+    selectedId,
+    cancelPlaceRect,
+    endDrag,
+    endPan,
+    deleteSelected,
+    setSpaceDown,
+  ]);
 }

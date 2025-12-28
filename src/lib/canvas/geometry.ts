@@ -4,6 +4,13 @@ export const BLOCK_GAP_PX = 2;
 export const PITCH_PX = BLOCK_SIZE_PX + BLOCK_GAP_PX; // 12
 export const EDGE_BAND_PX = PITCH_PX; // 12
 
+// Camera type (duplicated here to avoid circular imports)
+export type Camera = {
+  zoom: number;
+  panX: number;
+  panY: number;
+};
+
 // Bounding box type
 export type BBox = {
   left: number;
@@ -81,6 +88,30 @@ export function getMousePx(
   return {
     mx: e.clientX - rect.left,
     my: e.clientY - rect.top,
+  };
+}
+
+// Convert screen coordinates to world coordinates
+export function screenToWorld(
+  mx: number,
+  my: number,
+  camera: Camera
+): { wx: number; wy: number } {
+  return {
+    wx: (mx - camera.panX) / camera.zoom,
+    wy: (my - camera.panY) / camera.zoom,
+  };
+}
+
+// Convert world coordinates to screen coordinates
+export function worldToScreen(
+  wx: number,
+  wy: number,
+  camera: Camera
+): { mx: number; my: number } {
+  return {
+    mx: wx * camera.zoom + camera.panX,
+    my: wy * camera.zoom + camera.panY,
   };
 }
 
