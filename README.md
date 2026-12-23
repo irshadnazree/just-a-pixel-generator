@@ -1,3 +1,8 @@
+> [!WARNING]
+> **This project is sunset and archived.** `just-a-pixel-generator` is no longer maintained. Please use its successor, **just pixel things**:
+> - **Live app:** https://pixel.ruxera.com
+> - **Repository:** https://github.com/irshadnazree/just-pixel-things
+
 # Just a Pixel Generator
 
 A lightweight, web-based pixel art and sprite creation tool built with React and TypeScript. Create pixel-perfect graphics with an intuitive grid-based canvas system.
